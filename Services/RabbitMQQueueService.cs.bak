@@ -1,0 +1,77 @@
+﻿using RabbitMQ.Client;
+using System.Text;
+using System.Collections.Concurrent;
+using Newtonsoft.Json;
+using Microsoft.Extensions.Logging;
+using TaskService.Models;
+
+namespace TaskService.Services;
+
+public class RabbitMQQueueService : ITaskQueueService
+{
+    private readonly ILogger<RabbitMQQueueService> _logger;
+    private readonly IConnection _connection;
+    private readonly IModel _channel;
+    private readonly ConcurrentDictionary<string, TaskResultMessage> _results = new();
+
+    public RabbitMQQueueService(ILogger<RabbitMQQueueService> logger)
+    {
+        _logger = logger;
+        
+        try
+        {
+            var factory = new ConnectionFactory
+            {
+                HostName = "localhost",
+                UserName = "admin",
+                Password = "admin",
+                Port = 5672,
+                VirtualHost = "/"
+            };
+            
+            _connection = factory.CreateConnection();
+            _channel = _connection.CreateModel();
+            
+            // Создаем очереди
+            _channel.QueueDeclare("tasks.queue", durable: true, exclusive: false, autoDelete: false);
+            _channel.QueueDeclare("results.queue", durable: true, exclusive: false, autoDelete: false);
+            
+            _logger.LogInformation("RabbitMQ connected successfully");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to connect to RabbitMQ");
+            throw;
+        }
+    }
+
+    public void PublishTask(TaskMessage task)
+    {
+        var message = JsonConvert.SerializeObject(task);
+        var body = Encoding.UTF8.GetBytes(message);
+        
+        var properties = _channel.CreateBasicProperties();
+        properties.Persistent = true;
+        
+        _channel.BasicPublish("", "tasks.queue", properties, body);
+        _logger.LogInformation("Task {TaskId} published to RabbitMQ queue", task.TaskId);
+    }
+
+    public void PublishResult(TaskResultMessage result)
+    {
+        _results[result.TaskId] = result;
+        _logger.LogInformation("Result for task {TaskId} stored", result.TaskId);
+    }
+
+    public TaskResultMessage? GetResult(string taskId)
+    {
+        _results.TryGetValue(taskId, out var result);
+        return result;
+    }
+
+    public List<TaskMessage> GetPendingTasks() => _channel.QueueDeclarePassive("tasks.queue").MessageCount > 0 
+        ? new List<TaskMessage>() 
+        : new List<TaskMessage>();
+        
+    public List<TaskResultMessage> GetCompletedTasks() => _results.Values.ToList();
+}
